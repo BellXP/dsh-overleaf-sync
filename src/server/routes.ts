@@ -74,7 +74,7 @@ type Handler = (body: Record<string, unknown>) => Promise<unknown>
  */
 export function createOverleafRoutes(deps: RouteDeps): WebRoute[] {
   const routes: Array<[string, Handler]> = [
-    ['status', () => statusView(deps)],
+    ['status', (body) => statusView(deps, body)],
     ['login', (body) => loginView(deps, body)],
     ['logout', () => logoutView(deps)],
     ['projects', (body) => projectsView(deps, body)],
@@ -129,12 +129,14 @@ async function dispatch(
 
 // --------------------------------------------------------------------- status
 
-async function statusView(deps: RouteDeps): Promise<StatusSummary> {
+async function statusView(deps: RouteDeps, body: Record<string, unknown> = {}): Promise<StatusSummary> {
   const service = deps.service
   const base = await service.status({ cwd: deps.cwd })
   const credential = await service.credential()
 
-  const current = await currentProject(deps)
+  // With several links the client names the project it is showing; without an
+  // id only the single linked project (if any) can be "current".
+  const current = await currentProject(deps, optionalString(body, 'projectId'))
   const pending: StatusSummary['pending'] = { localChanges: 0, conflicts: 0 }
   if (current !== undefined) {
     const counted = await countLocalChanges(deps, current.localRoot, current.projectId, current.host)
@@ -176,10 +178,11 @@ async function statusView(deps: RouteDeps): Promise<StatusSummary> {
 
 async function currentProject(
   deps: RouteDeps,
+  projectId?: string,
 ): Promise<StatusSummary['current'] | undefined> {
   let link
   try {
-    link = await deps.service.readLink()
+    link = await deps.service.readLink(projectId)
   } catch {
     return undefined
   }

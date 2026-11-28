@@ -41,6 +41,26 @@ const POLL_MS = 15_000
 
 const JOURNAL_LIMIT = 12
 
+/** localStorage key of the project the sidebar last showed (several links may exist). */
+const PROJECT_KEY = 'dsh.overleaf-sync.sidebar.projectId'
+
+function readStoredProject(): string | undefined {
+  try {
+    const value = localStorage.getItem(PROJECT_KEY)
+    return value === null || value === '' ? undefined : value
+  } catch {
+    return undefined
+  }
+}
+
+function storeProject(projectId: string): void {
+  try {
+    localStorage.setItem(PROJECT_KEY, projectId)
+  } catch {
+    // storage is a convenience; the in-memory choice still applies
+  }
+}
+
 const page: React.CSSProperties = {
   display: 'flex',
   flexDirection: 'column',
@@ -124,16 +144,25 @@ export function OverleafSidebarPanel(props: PanelProps): ReactNode {
   const [feed, setFeed] = useState<Feed>('poll')
   const [copied, setCopied] = useState(false)
   const [watch, setWatch] = useState<WatchView | null>(null)
+  /**
+   * The linked project this pane shows. Several projects may be linked at once
+   * (`~/.dsh/overleaf-sync/projects/<id>`); every route takes `projectId`, and
+   * without one the host only resolves a single linked project. The choice
+   * persists across reloads; a stored id that is no longer linked falls back to
+   * the project the host reports as current, else the first linked one.
+   */
+  const [projectId, setProjectId] = useState<string | undefined>(readStoredProject)
 
   /** Set while the component is mounted; guards late async writes after unmount. */
   const alive = useRef(true)
 
   const load = useCallback(async (): Promise<void> => {
+    const scope = projectId === undefined ? {} : { projectId }
     const [nextStatus, nextConflicts, nextJournal, nextWatch] = await Promise.all([
-      post<StatusSummary>('status'),
-      post<ConflictEntry[]>('conflicts'),
-      post<JournalEntryView[]>('journal', { limit: JOURNAL_LIMIT }),
-      post<WatchView>('watch', { action: 'status' }),
+      post<StatusSummary>('status', scope),
+      post<ConflictEntry[]>('conflicts', scope),
+      post<JournalEntryView[]>('journal', { ...scope, limit: JOURNAL_LIMIT }),
+      post<WatchView>('watch', { ...scope, action: 'status' }),
     ])
     if (!alive.current) return
 
@@ -144,13 +173,22 @@ export function OverleafSidebarPanel(props: PanelProps): ReactNode {
     }
     setFailure(null)
     setStatus(nextStatus.value)
+    const linked = nextStatus.value.projects.map((entry) => entry.projectId)
+    if (linked.length > 0 && !linked.includes(projectId ?? '')) {
+      const fallback = nextStatus.value.current?.projectId ?? linked[0]!
+      if (fallback !== projectId) {
+        storeProject(fallback)
+        setProjectId(fallback)
+        return // the next load asks for the selected project explicitly
+      }
+    }
     // Conflicts and the journal are decoration next to `status`: when either
     // fails, the page keeps the last good list instead of blanking out.
     if (nextConflicts.ok) setConflicts(nextConflicts.value)
     if (nextJournal.ok) setJournal(nextJournal.value)
     if (nextWatch.ok) setWatch(nextWatch.value)
     setLoading(false)
-  }, [])
+  }, [projectId])
 
   useEffect(() => {
     alive.current = true
@@ -189,32 +227,37 @@ export function OverleafSidebarPanel(props: PanelProps): ReactNode {
     setConfirm(null)
     setBusy('pull')
     setNotice(null)
-    const result = await post<PullSummary>('pull')
+    const result = await post<PullSummary>('pull', projectId === undefined ? {} : { projectId })
     if (!alive.current) return
     setBusy(undefined)
     setNotice(result.ok ? pullNotice(result.value) : failureNotice(result))
     await load()
-  }, [load])
+  }, [load, projectId])
 
   const runPush = useCallback(
     async (dryRun: boolean): Promise<void> => {
       setConfirm(null)
       setBusy('push')
       setNotice(null)
-      const result = await post<PushSummary>('push', { dryRun })
+      // The confirm card above is the explicit confirmation the host requires
+      // (`confirmRemoteWrite`): the real push says so; a dry run never writes.
+      const result = await post<PushSummary>('push', {
+        ...(projectId === undefined ? {} : { projectId }),
+        ...(dryRun ? { dryRun: true } : { dryRun: false, confirm: true }),
+      })
       if (!alive.current) return
       setBusy(undefined)
       setNotice(result.ok ? pushNotice(result.value) : failureNotice(result))
       await load()
     },
-    [load],
+    [load, projectId],
   )
 
   const runWatch = useCallback(
     async (action: 'start' | 'stop'): Promise<void> => {
       setBusy('watch')
       setNotice(null)
-      const result = await post<WatchView>('watch', { action })
+      const result = await post<WatchView>('watch', { ...(projectId === undefined ? {} : { projectId }), action })
       if (!alive.current) return
       setBusy(undefined)
       if (result.ok) {
@@ -226,14 +269,18 @@ export function OverleafSidebarPanel(props: PanelProps): ReactNode {
       await load()
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [load],
+    [load, projectId],
   )
 
   const runResolve = useCallback(
     async (path: string | undefined, choice: 'keep_local' | 'keep_remote' | 'merge'): Promise<void> => {
       setBusy('resolve')
       setNotice(null)
-      const result = await post<ResolveView>('resolve', path === undefined ? { all: true, choice } : { path, choice })
+      const scope = projectId === undefined ? {} : { projectId }
+      const result = await post<ResolveView>(
+        'resolve',
+        path === undefined ? { ...scope, all: true, choice } : { ...scope, path, choice },
+      )
       if (!alive.current) return
       setBusy(undefined)
       if (result.ok) {
@@ -249,7 +296,7 @@ export function OverleafSidebarPanel(props: PanelProps): ReactNode {
       await load()
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [load],
+    [load, projectId],
   )
 
   const copyPath = useCallback(async (text: string): Promise<void> => {
@@ -306,7 +353,27 @@ export function OverleafSidebarPanel(props: PanelProps): ReactNode {
   return (
     <div style={page}>
       <div style={row}>
-        <strong style={{ fontSize: 13 }}>{pinned?.projectName ?? t('nav')}</strong>
+        {status !== null && status.projects.length > 1 ? (
+          <select
+            aria-label={t('sbProjectSelect')}
+            value={projectId ?? ''}
+            disabled={busy !== undefined}
+            style={{ font: 'inherit', maxWidth: 220 }}
+            onChange={(event) => {
+              const next = event.target.value
+              storeProject(next)
+              setProjectId(next)
+            }}
+          >
+            {status.projects.map((entry) => (
+              <option key={entry.projectId} value={entry.projectId}>
+                {entry.projectName} · {displayLocation(entry)}
+              </option>
+            ))}
+          </select>
+        ) : (
+          <strong style={{ fontSize: 13 }}>{pinned?.projectName ?? t('nav')}</strong>
+        )}
         <span style={{ flex: 1 }} />
         <span style={{ ...muted, opacity: 0.9 }} title={FEED_TITLE[feed]}>
           {t(feed === 'live' ? 'sbFeedLive' : feed === 'poll' ? 'sbFeedPoll' : 'sbFeedOffline')}

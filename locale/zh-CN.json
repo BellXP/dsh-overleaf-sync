@@ -119,6 +119,7 @@
   "tabGuide": "查看同步状态、拉取与推送",
   "sbLoading": "读取中…",
   "sbRefresh": "刷新",
+	"sbProjectSelect": "要显示的 Overleaf 项目",
   "sbFeedLive": "实时",
   "sbFeedPoll": "轮询",
   "sbFeedOffline": "离线",

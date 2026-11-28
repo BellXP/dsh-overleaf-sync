@@ -94,6 +94,9 @@ function fakeService(overrides = {}) {
       calls.push(['diff', input])
       return { projectId: 'p1', path: input.path, status: 'in-sync', text: 'same' }
     },
+    async conflicts() {
+      return { conflicts: [] }
+    },
     ...overrides,
   }
   return service
@@ -209,6 +212,39 @@ test('status route answers the GUI shape and survives an unlinked state', async 
   assert.equal(out.body.value.authenticated, true)
   assert.deepEqual(out.body.value.pending, { localChanges: 0, conflicts: 0 })
   assert.equal(out.body.value.current, undefined)
+})
+
+test('status names the requested project as current when several are linked', async () => {
+  const links = {
+    p1: { projectId: 'p1', projectName: 'Paper', localRoot: '/tmp/paper' },
+    p2: { projectId: 'p2', projectName: 'Thesis', localRoot: '/tmp/thesis', host: 'dev' },
+  }
+  const service = fakeService({
+    async readLink(projectId) {
+      service.calls.push(['readLink', projectId])
+      if (projectId === undefined) throw new OverleafSyncError('E_NOT_LINKED', 'several projects are linked')
+      const link = links[projectId]
+      if (link === undefined) throw new OverleafSyncError('E_NOT_LINKED', 'not linked')
+      return link
+    },
+  })
+  const routes = createOverleafRoutes({
+    service,
+    config,
+    settings: new SettingsBridge(undefined, { config }),
+    cwd: process.cwd(),
+  })
+  // without an id the host cannot pick among several links: no current project, no failure
+  const anonymous = await callRoute(routes, 'status', {})
+  assert.equal(anonymous.body.ok, true)
+  assert.equal(anonymous.body.value.current, undefined)
+  // with the id the sidebar chose, that project is current (host field carried through)
+  const chosen = await callRoute(routes, 'status', { projectId: 'p2' })
+  assert.equal(chosen.body.ok, true)
+  assert.equal(chosen.body.value.current.projectId, 'p2')
+  assert.equal(chosen.body.value.current.projectName, 'Thesis')
+  assert.equal(chosen.body.value.current.host, 'dev')
+  assert.deepEqual(service.calls.filter((c) => Array.isArray(c) && c[0] === 'readLink').map((c) => c[1]), [undefined, 'p2'])
 })
 
 test('cross-site requests are refused before touching the service', async () => {

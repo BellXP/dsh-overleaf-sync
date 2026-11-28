@@ -119,6 +119,7 @@
   "tabGuide": "Sync status, pull and push",
   "sbLoading": "Loading…",
   "sbRefresh": "Refresh",
+	"sbProjectSelect": "Overleaf project to show",
   "sbFeedLive": "Live",
   "sbFeedPoll": "Polling",
   "sbFeedOffline": "Offline",
