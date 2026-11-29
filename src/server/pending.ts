@@ -11,6 +11,9 @@
  * 2. **Only baseline paths can be pushed.** Untracked local files (a `.git`
  *    artifact, an editor swap file, a build output) are not something `push`
  *    would ever send, so counting them makes the badge cry wolf.
+ * 3. **Binary files are not pushed either.** `push` sends documents only; a
+ *    pulled image the user replaced locally differs from Overleaf but no push
+ *    will ever clear the badge for it, so `kind: 'file'` entries are not pending.
  *
  * On an SSH host every read is a round trip and the panel asks on every
  * refresh, so the first pass asks the host for its own `sha256sum` of all the
@@ -36,7 +39,9 @@ export async function countPendingLocalChanges(
   shouldIgnore?: (relPath: string) => boolean,
   tree: TreeIo = localTree,
 ): Promise<number> {
-  const entries: BaselineEntries = Object.entries(state.files).filter(([rel]) => shouldIgnore?.(rel) !== true)
+  const entries: BaselineEntries = Object.entries(state.files).filter(
+    ([rel, baseline]) => shouldIgnore?.(rel) !== true && baseline.kind !== 'file',
+  )
   if (tree.kind === 'ssh') return countPendingViaHashes(entries, localRoot, tree)
 
   let changed = 0

@@ -108,3 +108,21 @@ test('untracked local files never count as pending', async () => {
     await rm(root, { recursive: true, force: true })
   }
 })
+
+test('a replaced image is not pending: push never sends binary files', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'pending-'))
+  try {
+    await writeFile(path.join(root, 'main.tex'), 'ok\n', 'utf8')
+    await writeFile(path.join(root, 'figure.png'), Buffer.from([0x01, 0x02, 0x03]))
+    const state = {
+      files: {
+        'main.tex': docEntry('ok\n'),
+        // The baseline still holds the pulled picture, the user replaced it locally.
+        'figure.png': fileEntry(Buffer.from([0x89, 0x50, 0x4e, 0x47])),
+      },
+    }
+    assert.equal(await countPendingLocalChanges(state, root), 0)
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
