@@ -40,6 +40,8 @@ export interface FileNode {
 export interface ProjectSnapshot {
   id: string
   name: string
+  /** `_id` of the root folder, when the server sent one (uploads into the root need it). */
+  rootFolderId?: string
   folders: FolderNode[]
   docs: DocNode[]
   files: FileNode[]

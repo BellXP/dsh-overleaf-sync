@@ -11,9 +11,10 @@
  * 2. **Only baseline paths can be pushed.** Untracked local files (a `.git`
  *    artifact, an editor swap file, a build output) are not something `push`
  *    would ever send, so counting them makes the badge cry wolf.
- * 3. **Binary files are not pushed either.** `push` sends documents only; a
- *    pulled image the user replaced locally differs from Overleaf but no push
- *    will ever clear the badge for it, so `kind: 'file'` entries are not pending.
+ * 3. **Binary files are pushed only by a `bidirectional` link.** `push` sends
+ *    documents; a replaced image differs from Overleaf but no push clears
+ *    the badge for it unless the link uploads binaries, so by default
+ *    `kind: 'file'` entries are not pending (`includeFiles` opts them in).
  *
  * On an SSH host every read is a round trip and the panel asks on every
  * refresh, so the first pass asks the host for its own `sha256sum` of all the
@@ -32,15 +33,17 @@ type BaselineEntries = Array<[rel: string, baseline: FileState]>
  *
  * `shouldIgnore` is optional: paths the link excludes (or `.overleaf-syncignore`
  * matches) are not "pending", they are deliberately out of sync.
+ * @param includeFiles - count binary entries too (a `bidirectional` link pushes them).
  */
 export async function countPendingLocalChanges(
   state: Pick<ProjectState, 'files'>,
   localRoot: string,
   shouldIgnore?: (relPath: string) => boolean,
   tree: TreeIo = localTree,
+  includeFiles = false,
 ): Promise<number> {
   const entries: BaselineEntries = Object.entries(state.files).filter(
-    ([rel, baseline]) => shouldIgnore?.(rel) !== true && baseline.kind !== 'file',
+    ([rel, baseline]) => shouldIgnore?.(rel) !== true && (includeFiles || baseline.kind !== 'file'),
   )
   if (tree.kind === 'ssh') return countPendingViaHashes(entries, localRoot, tree)
 

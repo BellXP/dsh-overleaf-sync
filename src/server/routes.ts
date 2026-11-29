@@ -211,7 +211,7 @@ async function currentProject(
  */
 async function readLinkRecord(
   projectId: string,
-): Promise<{ exclude: string[]; localRoot: string; host?: string } | undefined> {
+): Promise<{ exclude: string[]; localRoot: string; host?: string; binary?: 'off' | 'download-only' | 'bidirectional' } | undefined> {
   const text = await readTextIfExists(linkPath(projectId))
   if (text === undefined) return undefined
   try {
@@ -223,8 +223,17 @@ async function readLinkRecord(
     const exclude = Array.isArray(record.exclude)
       ? record.exclude.filter((item): item is string => typeof item === 'string')
       : []
+    const binary =
+      record.binary === 'off' || record.binary === 'download-only' || record.binary === 'bidirectional'
+        ? record.binary
+        : undefined
     if (localRoot === '') return undefined
-    return { exclude, localRoot, ...(host !== undefined ? { host } : {}) }
+    return {
+      exclude,
+      localRoot,
+      ...(host !== undefined ? { host } : {}),
+      ...(binary !== undefined ? { binary } : {}),
+    }
   } catch {
     return undefined
   }
@@ -264,14 +273,16 @@ async function countLocalChangesOnce(
   if (state === undefined) return { localChanges: 0 }
   const tree = treeOf(deps, host)
   let ignore: ((relPath: string) => boolean) | undefined
+  let includeFiles = false
   try {
     const link = await readLinkRecord(projectId)
     ignore = await loadIgnoreMatcher(localRoot, link?.exclude, tree)
+    includeFiles = link?.binary === 'bidirectional'
   } catch {
     ignore = undefined
   }
   try {
-    return { localChanges: await countPendingLocalChanges(state, localRoot, ignore, tree) }
+    return { localChanges: await countPendingLocalChanges(state, localRoot, ignore, tree, includeFiles) }
   } catch (err) {
     // An unreachable host must not blank the whole panel; say why the number is missing.
     return { localChanges: 0, error: describeError(err) }

@@ -125,6 +125,8 @@ export function normalizeProjectTree(
     if (candidate === null || typeof candidate !== 'object') continue
     const root = candidate as RawFolder
     if (!isLiveEntity(root)) continue
+    const rootId = entityId(root)
+    if (rootId) snapshot.rootFolderId = rootId
     walkFolder(root, null, snapshot)
     // Overleaf projects have a single root folder; ignore any extra roots.
     break

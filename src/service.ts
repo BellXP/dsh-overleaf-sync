@@ -27,6 +27,7 @@ import {
   writeTextConflict,
 } from './core/conflicts.js'
 import type { ConflictChoice, ConflictEntry } from './core/conflicts.js'
+import { looksBinary } from './core/conflicts.js'
 import { loadIgnoreMatcher } from './core/ignore.js'
 import { appendJournal } from './core/journal.js'
 import { diffToOps } from './core/otDiff.js'
@@ -90,6 +91,8 @@ export interface LinkInput {
   strategy?: LinkRecord['strategy']
   /** Where the Overleaf realtime traffic leaves from (see `LinkRecord.route`). */
   route?: LinkRecord['route']
+  /** Binary policy for the link (see `LinkRecord.binary`); omitted keeps the current one. */
+  binary?: LinkRecord['binary']
 }
 
 export interface PullInput {
@@ -264,12 +267,20 @@ export interface HostOption {
   description?: string
 }
 
+/** The binary half of {@link OverleafHttp} a push uses. */
+type BinaryHttp = Pick<OverleafHttp, 'downloadFile' | 'uploadFile'>
+
+/** Overleaf rejects large uploads; do not even try past this size. */
+const MAX_UPLOAD_BYTES = 50 * 1024 * 1024
+
 export interface ServiceDeps {
   createTransport?: (
     credential: Credential,
     projectId: string,
     options: { signal?: AbortSignal },
   ) => Promise<OverleafTransport>
+  /** Binary REST calls of a push; tests substitute an in-memory store. */
+  createHttp?: (credential: Credential) => BinaryHttp
   /**
    * Tree IO for a link; returning `undefined` keeps the default (this machine's
    * disk, or the `ssh` service for a link with a host). Tests substitute an
@@ -551,7 +562,7 @@ export class OverleafSyncService {
       ...(input.route ?? existing?.route ? { route: input.route ?? existing?.route } : {}),
       autoPush: existing?.autoPush ?? true,
       throttleMs: existing?.throttleMs ?? 500,
-      binary: existing?.binary ?? 'download-only',
+      binary: input.binary ?? existing?.binary ?? 'download-only',
       ...(sameFolder && existing.git ? { git: existing.git } : {}),
       createdAt: existing?.createdAt ?? now,
       updatedAt: now,
@@ -780,7 +791,7 @@ export class OverleafSyncService {
       // Binary files (images, PDFs, …) travel over plain HTTP instead of
       // document OT, so they are fetched after the documents (§5.4).
       if (!input.dryRun && snapshot.files.length > 0) {
-        const http = new OverleafHttp(credential)
+        const http = this.deps.createHttp ? await this.deps.createHttp(credential) : new OverleafHttp(credential)
         for (const file of this.collectFiles(snapshot)) {
           const relPath = file.relPath
           if (wanted.size > 0 && !wanted.has(relPath) && !wanted.has(file.fileId)) continue
@@ -967,10 +978,130 @@ export class OverleafSyncService {
         await this.journal(link.projectId, { event: 'push', path: relPath, v: applied.version, ok: true })
       }
 
+      // Binary files (figures, PDFs): only a `bidirectional` link pushes them.
+      // With `download-only` they are pulled and otherwise left alone, which is
+      // why they must not show as pending either (server/pending.ts).
+      if (link.binary === 'bidirectional') {
+        await this.pushBinaries({ link, tree, snapshot, ignore, wanted, dryRun: input.dryRun === true, summary, store })
+      }
+
       if (!input.dryRun) await store.save()
       return summary
     } finally {
       await transport.close().catch(() => undefined)
+    }
+  }
+
+  /** The REST client for binary files (tests substitute an in-memory one). */
+  private async binaryHttp(): Promise<BinaryHttp> {
+    const credential = await this.requireCredential()
+    return this.deps.createHttp ? await this.deps.createHttp(credential) : new OverleafHttp(credential)
+  }
+
+  /**
+   * Upload every local binary file that differs from Overleaf: replaced
+   * figures and new ones alike (the server replaces a same-named file and
+   * keeps its history). The three-way rule mirrors documents: a file that
+   * moved on Overleaf since the baseline while it also changed locally is a
+   * conflict (the Overleaf copy lands next to it), never a silent overwrite.
+   */
+  private async pushBinaries(options: {
+    link: LinkRecord
+    tree: TreeIo
+    snapshot: ProjectSnapshot
+    ignore: (relPath: string) => boolean
+    wanted: Set<string>
+    dryRun: boolean
+    summary: PushSummary
+    store: StateStore
+  }): Promise<void> {
+    const { link, tree, snapshot, ignore, wanted, dryRun, summary, store } = options
+    const http = await this.binaryHttp()
+    const resolveFolder = folderResolver(snapshot)
+    const remoteFiles = new Map(this.collectFiles(snapshot).map((file) => [file.relPath, file.fileId]))
+    // Uploads name their destination folder: the project root, or a folder whose
+    // project-relative path equals the file's directory.
+    const folderIdByDir = new Map<string, string>()
+    for (const folder of snapshot.folders) {
+      const rel = resolveFolder(folder.id)
+      if (rel) folderIdByDir.set(rel, folder.id)
+    }
+    const rootFolderId = snapshot.rootFolderId ?? snapshot.id
+    const folderIdFor = (relPath: string): string => {
+      const dir = path.posix.dirname(relPath)
+      return dir === '.' ? rootFolderId : (folderIdByDir.get(dir) ?? rootFolderId)
+    }
+
+    const entries = (await tree.listTree(link.localRoot)).filter((entry) => looksBinary(entry.rel))
+    for (const entry of entries) {
+      const relPath = entry.rel
+      if (wanted.size > 0 && !wanted.has(relPath)) continue
+      if (ignore(relPath)) {
+        summary.skipped.push({ path: relPath, reason: 'ignored' })
+        continue
+      }
+      const previous = store.get(relPath)
+      const localBytes = await tree.readBytes(tree.join(link.localRoot, ...relPath.split('/')))
+      if (localBytes === undefined) continue
+      const localHash = sha256Bytes(localBytes)
+      if (previous && previous.localHash === localHash) {
+        summary.unchanged.push(relPath)
+        continue
+      }
+      if (entry.size > MAX_UPLOAD_BYTES) {
+        summary.skipped.push({ path: relPath, reason: `too large to upload (${entry.size} bytes > ${MAX_UPLOAD_BYTES})` })
+        continue
+      }
+
+      const remoteId = remoteFiles.get(relPath)
+      if (remoteId !== undefined && previous !== undefined) {
+        let remoteBytes: Uint8Array
+        try {
+          remoteBytes = await http.downloadFile(link.projectId, remoteId)
+        } catch (error) {
+          summary.warnings.push(`${relPath}: could not compare with Overleaf (${describeError(error)}); not uploaded`)
+          summary.skipped.push({ path: relPath, reason: 'Overleaf copy unreadable' })
+          continue
+        }
+        const remoteHash = sha256Bytes(remoteBytes)
+        if (remoteHash === localHash) {
+          if (!dryRun) store.set(relPath, baselineOf(remoteId, 0, localHash, localHash, 'file'))
+          summary.unchanged.push(relPath)
+          continue
+        }
+        if (previous.remoteHash !== remoteHash) {
+          const conflictFile = dryRun
+            ? 'not written (dry run)'
+            : await writeBinaryConflict({
+                link,
+                relPath,
+                localBytes,
+                remoteBytes,
+                tree,
+                meta: { reason: 'remote-changed', docId: remoteId },
+              })
+          summary.conflicts.push(relPath)
+          summary.skipped.push({ path: relPath, reason: `remote-changed (kept; Overleaf copy: ${conflictFile})` })
+          continue
+        }
+      }
+
+      if (dryRun) {
+        summary.pushed.push(relPath)
+        continue
+      }
+      const fileId = await http.uploadFile(link.projectId, folderIdFor(relPath), path.posix.basename(relPath), localBytes)
+      store.set(relPath, {
+        docId: fileId,
+        remoteVersion: 0,
+        remoteHash: localHash,
+        localHash,
+        syncedAt: new Date().toISOString(),
+        origin: 'local',
+        kind: 'file',
+      })
+      summary.pushed.push(relPath)
+      await this.journal(link.projectId, { event: 'push', path: relPath, v: 0, ok: true })
     }
   }
 

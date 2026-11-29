@@ -25,7 +25,7 @@ interface RawResponse {
 
 interface SendInit {
   method?: string
-  body?: string
+  body?: string | Uint8Array | FormData
   headers?: Record<string, string>
   redirect?: 'follow' | 'manual' | 'error'
   /** Per-request deadline; binary downloads get a longer one than JSON calls. */
@@ -274,6 +274,61 @@ export class OverleafHttp {
       throw failureForStatus(response.status, label, response.location)
     }
     return response.bytes ?? new Uint8Array(0)
+  }
+
+  /**
+   * `POST project/<id>/upload?folder_id=<folder>` — the editor's own upload
+   * route: a multipart field `qqfile` carrying the file. A file with the same
+   * name in the same folder is replaced by the server (its history is kept
+   * there), which is exactly what a push of a re-generated figure wants.
+   *
+   * @returns the file entity id the server assigned
+   */
+  async uploadFile(
+    projectId: string,
+    folderId: string,
+    name: string,
+    bytes: Uint8Array,
+    signal?: AbortSignal,
+  ): Promise<string> {
+    const label = `POST project/${projectId}/upload`
+    const pathname = `project/${encodeURIComponent(projectId)}/upload?folder_id=${encodeURIComponent(folderId)}`
+    const form = new FormData()
+    form.append('qqfile', new Blob([bytes]), name)
+    const response = await this.send(pathname, label, signal, 'text', {
+      method: 'POST',
+      body: form,
+      // fetch sets the multipart boundary itself; a manual Content-Type would break it.
+      headers: { Accept: 'application/json' },
+      redirect: 'error',
+      timeoutMs: FILE_TIMEOUT_MS,
+    })
+    if (response.status < 200 || response.status >= 300) {
+      throw failureForStatus(response.status, label, response.location)
+    }
+    let body: unknown
+    try {
+      body = JSON.parse(response.text ?? '')
+    } catch {
+      body = undefined
+    }
+    const record = body !== null && typeof body === 'object' ? (body as Record<string, unknown>) : undefined
+    const entityId = record?.entity_id ?? record?._id
+    if (record?.success === false) {
+      throw new OverleafSyncError(
+        'E_UPLOAD',
+        `${label} rejected ${name}: ${typeof record.error === 'string' ? record.error : 'the server did not say why'}`,
+        'the file may be too large or of a type the project does not accept',
+      )
+    }
+    if (typeof entityId !== 'string' || entityId === '') {
+      throw new OverleafSyncError(
+        'E_UPLOAD',
+        `${label} returned no entity for ${name}`,
+        'Overleaf may have changed its upload API',
+      )
+    }
+    return entityId
   }
 
   /**

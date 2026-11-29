@@ -342,6 +342,76 @@ describe('OverleafHttp.downloadFile', () => {
   })
 })
 
+describe('OverleafHttp.uploadFile', () => {
+  /** Server side of the editor's upload route: multipart `qqfile`, `folder_id` in the query. */
+  async function withUploadServer(status, reply, run) {
+    let seen
+    await withServer((req, res) => {
+      const chunks = []
+      req.on('data', (chunk) => chunks.push(chunk))
+      req.on('end', () => {
+        seen = {
+          method: req.method,
+          url: req.url,
+          csrf: req.headers['x-csrf-token'],
+          type: req.headers['content-type'],
+          body: Buffer.concat(chunks),
+        }
+        res.writeHead(status, { 'content-type': 'application/json' })
+        res.end(JSON.stringify(reply))
+      })
+    }, run)
+    return seen
+  }
+
+  it('posts the bytes as multipart field qqfile into the requested folder and returns the entity id', async () => {
+    const bytes = Uint8Array.from([0x89, 0x50, 0x4e, 0x47, 0x00, 0xff])
+    const seen = await withUploadServer(200, { success: true, entity_id: 'file-9', entity_type: 'file' }, async (origin) => {
+      const id = await new OverleafHttp(makeCredential(origin)).uploadFile('proj-1', 'folder-2', 'fig 1.png', bytes)
+      assert.equal(id, 'file-9')
+    })
+    assert.equal(seen.method, 'POST')
+    assert.equal(seen.url, '/project/proj-1/upload?folder_id=folder-2')
+    assert.equal(seen.csrf, CSRF)
+    assert.match(seen.type, /^multipart\/form-data; boundary=/)
+    assert.match(seen.body.toString('latin1'), /name="qqfile"; filename="fig 1.png"/)
+    assert.ok(seen.body.includes(Buffer.from(bytes)), 'the raw bytes travel unchanged')
+  })
+
+  it('a rejection names the file and the server reason (E_UPLOAD)', async () => {
+    await withUploadServer(200, { success: false, error: 'file too large' }, async (origin) => {
+      await assert.rejects(
+        () => new OverleafHttp(makeCredential(origin)).uploadFile('proj-1', 'folder-2', 'big.png', new Uint8Array(3)),
+        (error) => error instanceof OverleafSyncError && error.code === 'E_UPLOAD' && /big\.png/.test(error.message) && /file too large/.test(error.message),
+      )
+    })
+  })
+
+  it('a 2xx without an entity is an API change, not a silent success', async () => {
+    await withUploadServer(200, { ok: 1 }, async (origin) => {
+      await assert.rejects(
+        () => new OverleafHttp(makeCredential(origin)).uploadFile('proj-1', 'folder-2', 'a.png', new Uint8Array(1)),
+        isOverleafError('E_UPLOAD'),
+      )
+    })
+  })
+
+  it('maps 413 and 403 like the other routes', async () => {
+    await withUploadServer(413, {}, async (origin) => {
+      await assert.rejects(
+        () => new OverleafHttp(makeCredential(origin)).uploadFile('proj-1', 'folder-2', 'a.png', new Uint8Array(1)),
+        isOverleafError('E_TRANSPORT'),
+      )
+    })
+    await withUploadServer(403, {}, async (origin) => {
+      await assert.rejects(
+        () => new OverleafHttp(makeCredential(origin)).uploadFile('proj-1', 'folder-2', 'a.png', new Uint8Array(1)),
+        isOverleafError('E_AUTH_EXPIRED'),
+      )
+    })
+  })
+})
+
 describe('OverleafHttp constructor', () => {
   it('requires a cookie and csrf token', () => {
     assert.throws(

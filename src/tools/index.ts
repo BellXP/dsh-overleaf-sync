@@ -194,6 +194,13 @@ export function createOverleafTools(service: OverleafSyncService, config: Config
           'Only with host: where the Overleaf realtime traffic leaves from. auto (default): through the SSH host, ' +
           'falling back to this machine; ssh: only through the host; local: always from this machine.',
       },
+      binary: {
+        type: 'string',
+        enum: ['off', 'download-only', 'bidirectional'],
+        description:
+          'Binary files (figures, PDFs): off = never touched; download-only (default) = pulled, never pushed; ' +
+          'bidirectional = push also uploads local figures that differ from Overleaf and new ones (same name replaces).',
+      },
     },
     output: { schema: summaryOutput, render: renderText },
     execute: async (args, exec) => {
@@ -207,13 +214,14 @@ export function createOverleafTools(service: OverleafSyncService, config: Config
             ...(args.exclude ? { exclude: args.exclude } : {}),
             ...(args.strategy ? { strategy: args.strategy } : {}),
             ...(args.route ? { route: args.route } : {}),
+            ...(args.binary ? { binary: args.binary } : {}),
           },
           contextOf(exec, cwd),
         )
         return asJson({
           text:
             `Linked "${record.projectName}" (${record.projectId}) → ${describeLocation(record.host, record.localRoot)}\n` +
-            `strategy: ${record.strategy} · include: ${(record.include ?? []).join(', ')}\n` +
+            `strategy: ${record.strategy} · binary: ${record.binary ?? 'download-only'} · include: ${(record.include ?? []).join(', ')}\n` +
             (record.host !== undefined
               ? `files go to ${record.host} over SSH; Overleaf is reached through ${record.host} (route: ${record.route ?? 'auto'})\n`
               : '') +

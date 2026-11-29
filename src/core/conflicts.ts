@@ -84,7 +84,7 @@ const BINARY_EXTENSIONS = new Set([
   '.eps', '.psd', '.ai', '.sketch', '.fig',
 ])
 
-function looksBinary(relPath: string): boolean {
+export function looksBinary(relPath: string): boolean {
   return BINARY_EXTENSIONS.has(path.posix.extname(relPath).toLowerCase())
 }
 
