@@ -278,7 +278,10 @@ export class OverleafHttp {
 
   /**
    * `POST project/<id>/upload?folder_id=<folder>` — the editor's own upload
-   * route: a multipart field `qqfile` carrying the file. A file with the same
+   * route: a multipart field `qqfile` carrying the file and a `name` field
+   * naming it (the multipart filename alone is rejected as `invalid_filename`).
+   * `folderId` is a real folder `_id`; the root folder's is *not* the project
+   * id, it is `rootFolder[0]._id` of the joined project. A file with the same
    * name in the same folder is replaced by the server (its history is kept
    * there), which is exactly what a push of a re-generated figure wants.
    *
@@ -295,6 +298,9 @@ export class OverleafHttp {
     const pathname = `project/${encodeURIComponent(projectId)}/upload?folder_id=${encodeURIComponent(folderId)}`
     const form = new FormData()
     form.append('qqfile', new Blob([bytes]), name)
+    // The server names the entity from this field; the multipart filename alone
+    // is answered with `invalid_filename`.
+    form.append('name', name)
     const response = await this.send(pathname, label, signal, 'text', {
       method: 'POST',
       body: form,

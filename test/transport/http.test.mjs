@@ -375,6 +375,7 @@ describe('OverleafHttp.uploadFile', () => {
     assert.equal(seen.csrf, CSRF)
     assert.match(seen.type, /^multipart\/form-data; boundary=/)
     assert.match(seen.body.toString('latin1'), /name="qqfile"; filename="fig 1.png"/)
+    assert.match(seen.body.toString('latin1'), /name="name"\r\n\r\nfig 1\.png/, 'the entity name travels as its own field')
     assert.ok(seen.body.includes(Buffer.from(bytes)), 'the raw bytes travel unchanged')
   })
 
