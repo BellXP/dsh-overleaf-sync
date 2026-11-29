@@ -164,3 +164,57 @@ test('StateStore.load tolerates corrupt state and adopts the new localRoot', asy
   const moved = await StateStore.load(id, 'C:/other/root')
   assert.equal(moved.state.localRoot, 'C:/other/root')
 })
+
+test('a long-lived store saves only its own changes and picks up the others', async (t) => {
+  const projectId = uniqueProjectId('merge')
+  cleanupProject(t, projectId)
+  const entry = (version, text) => ({
+    docId: 'doc-1',
+    remoteVersion: version,
+    remoteHash: sha256(text),
+    localHash: sha256(text),
+    syncedAt: '2026-01-01T00:00:00.000Z',
+    origin: 'local',
+  })
+
+  // The watch session loads its store and keeps it…
+  const watcher = await StateStore.load(projectId, '/paper')
+  watcher.set('main.tex', entry(30, 'v30\n'))
+  watcher.set('old.tex', entry(1, 'gone soon\n'))
+  await watcher.save()
+  // …while a push records a newer baseline through a store of its own.
+  const push = await StateStore.load(projectId, '/paper')
+  push.set('main.tex', entry(31, 'v31\n'))
+  push.set('sections/setup.tex', entry(20, 'setup\n'))
+  await push.save()
+
+  // The watcher settles one file and removes another; its save must not
+  // revert main.tex to v30 nor drop the push's sections/setup.tex.
+  watcher.set('sections/results.tex', entry(21, 'results\n'))
+  watcher.remove('old.tex')
+  await watcher.save()
+
+  const onDisk = await readProjectState(projectId)
+  assert.equal(onDisk.files['main.tex'].remoteVersion, 31, "the push's baseline survives the watcher's save")
+  assert.equal(onDisk.files['sections/setup.tex'].remoteVersion, 20)
+  assert.equal(onDisk.files['sections/results.tex'].remoteVersion, 21)
+  assert.equal(onDisk.files['old.tex'], undefined, 'a removal is still written')
+  // The long-lived store now sees the other stores' baselines too.
+  assert.equal(watcher.get('main.tex').remoteVersion, 31)
+  assert.equal(watcher.get('sections/setup.tex').remoteVersion, 20)
+  // A second save with nothing dirty leaves the entries as they are.
+  await watcher.save()
+  assert.deepEqual((await readProjectState(projectId)).files, onDisk.files)
+})
+
+test('a store for a project without state on disk is written whole', async (t) => {
+  const projectId = uniqueProjectId('fresh')
+  cleanupProject(t, projectId)
+  const store = await StateStore.load(projectId, '/paper', 'host-a')
+  store.set('main.tex', { docId: 'd', remoteVersion: 1, localHash: BASE_HASH, syncedAt: '2026-01-01T00:00:00.000Z' })
+  await store.save()
+  const onDisk = await readProjectState(projectId)
+  assert.equal(onDisk.files['main.tex'].remoteVersion, 1)
+  assert.equal(onDisk.localRoot, '/paper')
+  assert.equal(onDisk.host, 'host-a')
+})

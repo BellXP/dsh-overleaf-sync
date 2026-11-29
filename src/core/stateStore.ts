@@ -98,7 +98,10 @@ export async function writeProjectState(state: ProjectState): Promise<void> {
  * stored record follows the user instead of pointing at the old location.
  */
 export class StateStore {
-  private constructor(public readonly state: ProjectState) {}
+  private constructor(public state: ProjectState) {}
+
+  /** Entries this instance changed since its last save (set or remove). */
+  private readonly dirty = new Set<string>()
 
   static async load(projectId: string, localRoot: string, host?: string): Promise<StateStore> {
     const loaded = await readProjectState(projectId)
@@ -120,20 +123,51 @@ export class StateStore {
   }
 
   set(relPath: string, entry: FileState): void {
-    this.state.files[normalizeKey(relPath)] = entry
+    const key = normalizeKey(relPath)
+    this.state.files[key] = entry
+    this.dirty.add(key)
   }
 
   remove(relPath: string): void {
     const key = normalizeKey(relPath)
     if (Object.hasOwn(this.state.files, key)) delete this.state.files[key]
+    this.dirty.add(key)
   }
 
   compare(relPath: string, current: { localHash: string; remoteVersion: number }): ChangeKind {
     return compareBaseline(this.get(relPath), current)
   }
 
+  /**
+   * Persist the changed entries without undoing anyone else's.
+   *
+   * Several stores can be open for one project at the same time: the watch
+   * session holds one for its whole lifetime while every pull, push and
+   * resolve loads another. Writing the whole in-memory state would let the
+   * longest-lived store overwrite the baselines the others recorded in the
+   * meantime (a push's baseline reverted to the pre-push version, which the
+   * next push then reads as "both sides changed"). So the file is re-read and
+   * only this store's dirty entries are written into it; the in-memory state
+   * becomes that merged view, so a long-lived store also picks up the others'
+   * baselines. No file on disk yet, or an unreadable one, is written whole.
+   */
   async save(): Promise<void> {
-    await writeProjectState(this.state)
+    const disk = await readProjectState(this.state.projectId)
+    if (disk === undefined) {
+      await writeProjectState(this.state)
+    } else {
+      for (const key of this.dirty) {
+        if (Object.hasOwn(this.state.files, key)) disk.files[key] = this.state.files[key] as FileState
+        else delete disk.files[key]
+      }
+      disk.localRoot = this.state.localRoot
+      if (this.state.host === undefined) delete disk.host
+      else disk.host = this.state.host
+      if (this.state.filesMissing !== undefined) disk.filesMissing = this.state.filesMissing
+      this.state = disk
+      await writeProjectState(disk)
+    }
+    this.dirty.clear()
   }
 }
 
