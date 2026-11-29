@@ -51,6 +51,12 @@ export interface ConflictEntry {
   createdAt: string
   /** artifact directory (`conflicts/<stamp>`) holding .local/.remote/.meta.json */
   dir: string
+  /**
+   * Stem of the artifacts inside `dir` (they mirror the rel path:
+   * `<stamp>/sections/setup.tex`). Absent on a hand-built entry, where the
+   * stem is derived from `dir` + `path` as before.
+   */
+  artifactBase?: string
   /** visible copy next to the file (`foo.remote-<stamp>.tex`), when the stamp is known */
   copyPath?: string
 }
@@ -143,10 +149,15 @@ export async function discoverConflicts(projectId: string): Promise<ConflictEntr
     ])
     if (!localExists || !remoteExists) continue
 
+    // The artifacts mirror the rel path inside the stamp directory
+    // (`<stamp>/sections/setup.tex.local`), so the meta file sits next to them
+    // in that nested folder; the stamp directory itself is two levels up for
+    // anything below the project root.
     const dir = path.dirname(metaFile)
+    const stamp = path.relative(root, dir).split(path.sep)[0] || path.basename(dir)
+    const stampDir = path.join(root, stamp)
     const kind: 'doc' | 'file' = meta.kind ?? (looksBinary(relPath) ? 'file' : 'doc')
     const parsed = path.posix.parse(relPath)
-    const stamp = path.basename(dir)
     entries.push({
       path: relPath,
       kind,
@@ -155,7 +166,8 @@ export async function discoverConflicts(projectId: string): Promise<ConflictEntr
       ...(meta.remoteVersion !== undefined ? { remoteVersion: meta.remoteVersion } : {}),
       ...(typeof meta.docId === 'string' && meta.docId !== '' ? { docId: meta.docId } : {}),
       createdAt: meta.createdAt ?? stamp,
-      dir,
+      dir: stampDir,
+      artifactBase: base,
       copyPath: path.posix.join(parsed.dir, `${parsed.name}.remote-${stamp}${parsed.ext}`),
     })
   }
@@ -224,7 +236,7 @@ export async function resolveConflict(options: {
   const dryRun = options.dryRun === true
 
   // `.meta.json` sits next to the payload, whose own name mirrors the rel path.
-  const stem = path.join(entry.dir, ...entry.path.split('/'))
+  const stem = entry.artifactBase ?? path.join(entry.dir, ...entry.path.split('/'))
   const localFile = `${stem}.local`
   const remoteFile = `${stem}.remote`
 

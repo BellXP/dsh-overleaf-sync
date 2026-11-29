@@ -176,3 +176,28 @@ test('stop() detaches the watcher and marks the session stopped', async (t) => {
   assert.equal(session.isRunning, false)
   assert.ok(session.recentEvents.some((event) => event.type === 'stopped'))
 })
+
+test('the echo of a push made outside the session is adopted, not recorded as a conflict', async (t) => {
+  const { session, transport, localRoot, projectId } = await setup(t)
+  const { discoverConflicts } = await import('../../lib/core/conflicts.js')
+  const { conflictsDir } = await import('../../lib/core/paths.js')
+  t.after(() => fs.rm(conflictsDir(projectId), { recursive: true, force: true }).catch(() => {}))
+  await session.start()
+  t.after(() => session.stop('test finished'))
+
+  // A sidebar/tool push happens on another socket: this session's baseline still
+  // holds `hello\n` while the file on disk (CRLF here) already carries the pushed text…
+  await fs.writeFile(path.join(localRoot, 'main.tex'), 'hello pushed\r\n', 'utf8')
+  // …and Overleaf then broadcasts that very push to everyone else in the project.
+  const remote = transport.callbacks.find((entry) => entry.type === 'remote')
+  remote.cb({ docId: 'd1', version: 5, ops: [{ p: 5, d: '\n' }, { p: 5, i: ' pushed\n' }] })
+
+  await waitFor(async () => (await readState(projectId))?.files['main.tex']?.remoteVersion === 5, 'echo adopted into the baseline')
+  // Give the debounced local-file handler a chance to misfire before asserting.
+  await new Promise((resolve) => setTimeout(resolve, 200))
+
+  assert.equal(await fs.readFile(path.join(localRoot, 'main.tex'), 'utf8'), 'hello pushed\r\n', 'the file is left untouched')
+  assert.deepEqual(await discoverConflicts(projectId), [], 'identical text on both sides is not a conflict')
+  assert.equal(transport.updates.length, 0, 'nothing is pushed back for an echo')
+  assert.ok(!session.recentEvents.some((event) => event.type === 'conflict'), 'no conflict event in the panel')
+})

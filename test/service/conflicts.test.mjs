@@ -199,3 +199,50 @@ test('resolve without path or all is rejected', async (t) => {
     /No conflict selected|pass `path`/i,
   )
 })
+
+/**
+ * A document below the project root: its artifacts mirror the rel path inside
+ * the stamp directory (`<stamp>/sections/setup.tex.local`), which the listing
+ * and the resolver used to resolve differently (真机: "conflict artifacts … are
+ * incomplete" for `sections/setup.tex` with all three files present).
+ */
+test('a conflict in a subfolder can be settled, and its archive keeps the whole stamp directory', async (t) => {
+  const { service, transport, localRoot } = await setup(t)
+  // Turn the project into root/main.tex + sections/setup.tex through the fake snapshot.
+  const snapshot = await transport.joinProject()
+  snapshot.folders.push({ id: 'f1', name: 'sections', parentFolderId: null })
+  snapshot.docs.push({ id: 'd2', name: 'setup.tex', parentFolderId: 'f1' })
+  const joinProject = transport.joinProject
+  transport.joinProject = async () => structuredClone(snapshot)
+  transport.state.d2 = { text: 'base setup\n', version: 3 }
+  transport.joinDoc = async (docId) => ({ docId, version: transport.state[docId].version, text: transport.state[docId].text })
+  t.after(() => { transport.joinProject = joinProject })
+
+  await service.pull({ projectId: 'p1' }, ctx())
+  await fs.mkdir(path.join(localRoot, 'sections'), { recursive: true })
+  await fs.writeFile(path.join(localRoot, 'sections', 'setup.tex'), 'local setup\n', 'utf8')
+  transport.state.d2.text = 'remote setup\n'
+  transport.state.d2.version = 4
+  const pulled = await service.pull({ projectId: 'p1' }, ctx())
+  assert.deepEqual(pulled.conflicts, ['sections/setup.tex'])
+
+  const listed = (await service.conflicts({ projectId: 'p1' })).conflicts
+  assert.equal(listed.length, 1)
+  assert.equal(listed[0].path, 'sections/setup.tex')
+  const metas = await fs.readdir(path.join(listed[0].dir, 'sections'))
+  assert.ok(metas.includes('setup.tex.meta.json'), `stamp directory must contain the mirrored tree, got ${metas}`)
+  assert.match(listed[0].copyPath, /^sections\/setup\.remote-.+\.tex$/)
+
+  const summary = await service.resolve({ projectId: 'p1', path: 'sections/setup.tex', choice: 'keep_remote' }, ctx())
+  assert.equal(summary.resolved.length, 1)
+  assert.equal(await fs.readFile(path.join(localRoot, 'sections', 'setup.tex'), 'utf8'), 'remote setup\n')
+  // The archive is the stamp directory as a whole, not its `sections` child alone.
+  const archived = summary.resolved[0].archivedTo
+  assert.equal(path.basename(archived), path.basename(listed[0].dir))
+  assert.deepEqual(
+    (await fs.readdir(path.join(archived, 'sections'))).sort(),
+    ['setup.tex.local', 'setup.tex.meta.json', 'setup.tex.remote'],
+  )
+  assert.equal(await fs.stat(listed[0].dir).then(() => true, () => false), false, 'the open conflict directory is gone')
+  assert.deepEqual((await service.conflicts({ projectId: 'p1' })).conflicts, [])
+})

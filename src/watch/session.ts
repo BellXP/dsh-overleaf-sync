@@ -306,8 +306,12 @@ export class WatchSession {
     const localHash = localText === undefined ? undefined : sha256(normalizeEol(localText))
     const store = this.store
     const baseline = store?.get(doc.relPath)
+    const localMoved = baseline !== undefined && localText !== undefined && localHash !== baseline.localHash
 
-    if (baseline !== undefined && localText !== undefined && localHash !== baseline.localHash) {
+    // The echo of a push made outside this session (sidebar push, tool call):
+    // its ops bring the text this folder already holds, so both sides agree
+    // and only the baseline is behind. Identical text is never a conflict.
+    if (localMoved && localHash !== nextHash) {
       // Local edits are in flight: archive the remote side, do not touch the file.
       const copy = await writeTextConflict({
         link: this.link,
@@ -321,7 +325,10 @@ export class WatchSession {
       return
     }
 
-    await this.tree.writeText(this.abs(doc.relPath), nextText)
+    // Same text on both sides (an echo): leave the file's own line endings alone.
+    if (localText === undefined || localHash !== nextHash) {
+      await this.tree.writeText(this.abs(doc.relPath), nextText)
+    }
     doc.text = nextText
     doc.version = update.version
     doc.usedAt = Date.now()
